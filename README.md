@@ -64,6 +64,16 @@ Events receive absolute sequence numbers starting at 1. The first available sequ
 
 “overview” summarizes current and finished runs. “metrics ID” reports counts and timings for that run's actual PTY calls and observer mailboxes. “account ID” reads event sizes and output timing from the retained snapshot, with support for sealed recordings. “archive -dir DIR audit” validates every sealed file independently. “archive -dir DIR -target BACKUP copy ID” exports a validated copy to a second private directory, with the option to use a new ID via “-as”.
 
+## Keeping marker ranges for review
+
+Place two operator marks around the passage you want to keep (`ctl mark bench START`, run the workload, `ctl mark bench END`; each reply carries the mark's absolute `seq`). Then pin the inclusive interval:
+
+    "$TW_BIN" ctl pin -from <START_SEQ> -to <END_SEQ> -name incident-42 bench
+
+The pin stores an independent copy of every event and output byte in the interval. Once the ordinary retention budget rolls the surrounding history out of the window, the same absolute coordinates still answer `ctl events bench -from <START_SEQ>` and `ctl bytes bench -offset <FROM_BYTE>`, and `ctl search` still finds text inside the pin; live output keeps scrolling and the event cursor keeps advancing. `ctl pins bench` lists ranges and the union capacity usage, `ctl pin-get bench <PIN_ID>` returns the full range, and `ctl unpin bench <PIN_ID>` releases it.
+
+Each session has a pin capacity measured in the same event-cost units as its retention budget. It defaults to the session `-retention` budget and can be overridden with `ctl start ... -pin-limit N` (or the `pin_limit` service/profile setting). Adding a range whose union footprint would exceed the capacity is rejected with `pin_capacity`; the operation is atomic, so previously pinned ranges remain complete and readable. Overlapping ranges are merged by sequence: shared events and bytes count once (`overlap_cost`/`overlap_bytes` in the `pins`/`pin` usage). The JSON protocol accepts the same feature under the `pin`, `keep`, `mark-range`, `bookmark`, `hold` and `reserve` operation families. Pins live for the session; `export`/archives still capture the contiguous retained snapshot.
+
 Optional profiles in the service configuration define default mode, dimensions, working directory, executable, environment and per-session retention. “ctl profiles” lists the profile descriptions and environment keys. “ctl start -name NAME -profile PROFILE” uses the configured command, or a command following “--” overrides it. Inline run settings take precedence over profile defaults.
 
 See [the local protocol](docs/protocol.md) for direct socket operations. Synthetic workloads in the samples do not require a real display terminal. Both local streams and detached replay can be exercised by Python's standard Unix socket client.

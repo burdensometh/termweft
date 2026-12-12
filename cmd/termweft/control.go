@@ -103,6 +103,21 @@ func parseOperation(op string, args []string) (local.Request, error) {
 		req.ID = args[0]
 	case "send", "resize", "mark", "signal", "retain", "wait", "export":
 		return parseModify(req, args)
+	case "pin", "pin-range", "pin-range-add", "mark-range", "bookmark-range", "range-pin",
+		"keep", "keep-range", "clip-range", "bookmark",
+		"hold", "hold-range", "reserve", "reserve-range", "retain-range", "retain-range-add":
+		return parsePinCreate(req, args)
+	case "pins", "pin-list", "pin-ranges", "mark-ranges", "bookmark-ranges", "range-pins",
+		"keeps", "keep-list", "bookmarks",
+		"holds", "reserves", "retain-ranges":
+		return parsePinList(req, args)
+	case "pin-get", "pin-info", "keep-get", "mark-range-get", "hold-get", "reserve-get",
+		"retain-range-get", "bookmark-range-get":
+		return parsePinGet(req, args)
+	case "unpin", "pin-remove", "pin-delete", "pin-release", "release-pin", "drop-pin", "delete-pin",
+		"unkeep", "keep-remove", "hold-remove", "reserve-remove",
+		"retain-range-remove", "retain-range-delete":
+		return parsePinRemove(req, args)
 	default:
 		return req, fmt.Errorf("unknown operation %q", op)
 	}
@@ -117,7 +132,9 @@ func parseStart(req local.Request, args []string) (local.Request, error) {
 	mode := flags.String("mode", "", "cooked, raw, or quiet")
 	profile := flags.String("profile", "", "predefined service launch settings")
 	dir := flags.String("dir", "", "working directory")
-	retention := flags.Int("retention", 0, "session retention in bytes")
+	retention := flags.Int("retention", 0, "session retention budget in bytes")
+	pinLimit := flags.Int("pin-limit", 0, "capacity for pinned marker ranges in bytes (defaults to retention)")
+	pinCapacity := flags.Int("pin-capacity", 0, "alias for -pin-limit")
 	if err := flags.Parse(args); err != nil {
 		return req, err
 	}
@@ -128,6 +145,10 @@ func parseStart(req local.Request, args []string) (local.Request, error) {
 		return req, errors.New("invalid terminal dimensions")
 	}
 	req.Name, req.Mode, req.Dir, req.Retention = *name, *mode, *dir, *retention
+	req.PinLimit = *pinLimit
+	if req.PinLimit == 0 {
+		req.PinCapacity = *pinCapacity
+	}
 	req.Rows, req.Cols, req.Argv = uint16(*rows), uint16(*cols), flags.Args()
 	req.Profile = *profile
 	return req, nil
@@ -256,4 +277,78 @@ func parseModify(req local.Request, args []string) (local.Request, error) {
 		}
 	}
 	return req, nil
+}
+
+func parsePinCreate(req local.Request, args []string) (local.Request, error) {
+	flags := flag.NewFlagSet(req.Op, flag.ContinueOnError)
+	from := flags.Uint64("from", 0, "sequence of the first boundary mark")
+	to := flags.Uint64("to", 0, "sequence of the second boundary mark")
+	fromSeq := flags.Uint64("from-seq", 0, "alias for -from")
+	toSeq := flags.Uint64("to-seq", 0, "alias for -to")
+	name := flags.String("name", "", "optional label for the retained range")
+	markFrom := flags.String("mark-from", "", "resolve the start boundary by mark message")
+	markTo := flags.String("mark-to", "", "resolve the end boundary by mark message")
+	if err := flags.Parse(args); err != nil {
+		return req, err
+	}
+	if flags.NArg() != 1 {
+		return req, errors.New("usage: ctl pin SESSION -from MARK_SEQ -to MARK_SEQ [-name LABEL]")
+	}
+	req.ID = flags.Arg(0)
+	req.Name = *name
+	req.MarkFrom, req.MarkTo = *markFrom, *markTo
+	req.From = *from
+	if req.From == 0 {
+		req.From = *fromSeq
+	}
+	req.To = *to
+	if req.To == 0 {
+		req.To = *toSeq
+	}
+	if (req.From == 0 && req.MarkFrom == "") || (req.To == 0 && req.MarkTo == "") {
+		return req, errors.New("pin requires -from/-to mark sequences or -mark-from/-mark-to messages")
+	}
+	return req, nil
+}
+
+func parsePinList(req local.Request, args []string) (local.Request, error) {
+	flags := flag.NewFlagSet(req.Op, flag.ContinueOnError)
+	if err := flags.Parse(args); err != nil {
+		return req, err
+	}
+	if flags.NArg() != 1 {
+		return req, errors.New("usage: ctl pins SESSION")
+	}
+	req.ID = flags.Arg(0)
+	return req, nil
+}
+
+func parsePinTarget(req local.Request, args []string, usage string) (local.Request, error) {
+	flags := flag.NewFlagSet(req.Op, flag.ContinueOnError)
+	pinID := flags.String("pin", "", "retained range identifier")
+	if err := flags.Parse(args); err != nil {
+		return req, err
+	}
+	switch flags.NArg() {
+	case 1:
+		req.ID = flags.Arg(0)
+		req.PinID = *pinID
+	case 2:
+		req.ID = flags.Arg(0)
+		req.PinID = flags.Arg(1)
+	default:
+		return req, errors.New(usage)
+	}
+	if req.PinID == "" {
+		return req, errors.New(usage)
+	}
+	return req, nil
+}
+
+func parsePinGet(req local.Request, args []string) (local.Request, error) {
+	return parsePinTarget(req, args, "usage: ctl pin-get SESSION PIN_ID")
+}
+
+func parsePinRemove(req local.Request, args []string) (local.Request, error) {
+	return parsePinTarget(req, args, "usage: ctl unpin SESSION PIN_ID")
 }

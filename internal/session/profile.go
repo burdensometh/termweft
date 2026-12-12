@@ -22,6 +22,7 @@ type Profile struct {
 	Cols        uint16            `json:"cols,omitempty"`
 	Mode        pty.Mode          `json:"mode,omitempty"`
 	Retention   int               `json:"retention,omitempty"`
+	PinLimit    int               `json:"pin_limit,omitempty"`
 }
 
 type ProfileInfo struct {
@@ -31,6 +32,7 @@ type ProfileInfo struct {
 	Size        capture.Size `json:"size"`
 	Mode        pty.Mode     `json:"mode,omitempty"`
 	Retention   int          `json:"retention,omitempty"`
+	PinLimit    int          `json:"pin_limit,omitempty"`
 	WorkingDir  string       `json:"working_dir,omitempty"`
 	Environment []string     `json:"environment_keys"`
 }
@@ -72,7 +74,14 @@ func (p Profile) validate(name string) error {
 		return err
 	}
 	if p.Retention != 0 {
-		return capture.ValidateLimit(p.Retention)
+		if err := capture.ValidateLimit(p.Retention); err != nil {
+			return err
+		}
+	}
+	if p.PinLimit != 0 {
+		if err := capture.ValidatePinLimit(p.PinLimit); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -131,6 +140,9 @@ func (p Profile) merge(request Start) Start {
 	if request.Limit == 0 {
 		request.Limit = p.Retention
 	}
+	if request.PinLimit == 0 {
+		request.PinLimit = p.PinLimit
+	}
 	return request
 }
 
@@ -140,7 +152,8 @@ func (m *Manager) Profiles() []ProfileInfo {
 		entry := ProfileInfo{
 			Name: name, Description: p.Description,
 			Size: capture.Size{Rows: p.Rows, Cols: p.Cols},
-			Mode: p.Mode, Retention: p.Retention, WorkingDir: p.Dir,
+			Mode: p.Mode, Retention: p.Retention, PinLimit: p.PinLimit,
+			WorkingDir:  p.Dir,
 			Environment: slices.Sorted(maps.Keys(p.Env)),
 		}
 		if len(p.Argv) != 0 {

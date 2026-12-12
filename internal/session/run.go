@@ -26,20 +26,21 @@ const (
 )
 
 type Status struct {
-	ID         string          `json:"id"`
-	Name       string          `json:"name"`
-	Program    string          `json:"program"`
-	PID        int             `json:"pid"`
-	Phase      Phase           `json:"phase"`
-	Size       capture.Size    `json:"size"`
-	Opened     time.Time       `json:"opened"`
-	Finished   time.Time       `json:"finished,omitempty"`
-	Mode       pty.Mode        `json:"mode"`
-	Bounds     capture.Bounds  `json:"bounds"`
-	Observers  int             `json:"observers"`
-	InputBytes uint64          `json:"input_bytes"`
-	Fault      string          `json:"fault,omitempty"`
-	Result     *capture.Result `json:"result,omitempty"`
+	ID         string           `json:"id"`
+	Name       string           `json:"name"`
+	Program    string           `json:"program"`
+	PID        int              `json:"pid"`
+	Phase      Phase            `json:"phase"`
+	Size       capture.Size     `json:"size"`
+	Opened     time.Time        `json:"opened"`
+	Finished   time.Time        `json:"finished,omitempty"`
+	Mode       pty.Mode         `json:"mode"`
+	Bounds     capture.Bounds   `json:"bounds"`
+	Pins       capture.PinUsage `json:"pins"`
+	Observers  int              `json:"observers"`
+	InputBytes uint64           `json:"input_bytes"`
+	Fault      string           `json:"fault,omitempty"`
+	Result     *capture.Result  `json:"result,omitempty"`
 }
 
 type Run struct {
@@ -60,6 +61,7 @@ type Run struct {
 	fault        string
 	result       *capture.Result
 	history      *capture.Journal
+	pins         *capture.PinBoard
 	hub          *observe.Hub
 	done         chan struct{}
 	shutting     atomic.Bool
@@ -67,10 +69,15 @@ type Run struct {
 }
 
 func newRun(id string, request Start, p *pty.Process, j *capture.Journal, hub *observe.Hub, timeout time.Duration) *Run {
+	pinBoard, err := capture.NewPinBoard(request.PinLimit)
+	if err != nil {
+		// Manager.Start normalizes and validates the budget before construction.
+		panic(fmt.Sprintf("invalid pin capacity %d: %v", request.PinLimit, err))
+	}
 	run := &Run{
 		id: id, name: request.Name, program: filepath.Base(request.Argv[0]),
 		process: p, opened: time.Now().UTC(), phase: Running, initialSize: request.Size,
-		size: request.Size, mode: request.Mode, history: j, hub: hub,
+		size: request.Size, mode: request.Mode, history: j, pins: pinBoard, hub: hub,
 		done: make(chan struct{}), writeTimeout: timeout,
 	}
 	if run.mode == "" {
@@ -84,7 +91,8 @@ func (r *Run) statusLocked() Status {
 	status := Status{
 		ID: r.id, Name: r.name, Program: r.program, PID: r.process.PID(),
 		Phase: r.phase, Size: r.size, Opened: r.opened, Finished: r.finished, Mode: r.mode,
-		Bounds: r.history.Bounds(), Observers: r.hub.Count(), InputBytes: r.inputBytes, Fault: r.fault,
+		Bounds: r.history.Bounds(), Pins: r.pins.Usage(), Observers: r.hub.Count(),
+		InputBytes: r.inputBytes, Fault: r.fault,
 	}
 	if r.result != nil {
 		result := *r.result

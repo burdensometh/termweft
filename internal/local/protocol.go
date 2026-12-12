@@ -51,6 +51,24 @@ type Request struct {
 	IncludeScreen   bool              `json:"include_screen,omitempty"`
 	Profile         string            `json:"profile,omitempty"`
 	ByteEnd         *uint64           `json:"byte_end,omitempty"`
+	// Marker-range retention (pin) requests. Boundary sequences accept the
+	// canonical from/to names as well as explicit seq/start/end aliases.
+	To          uint64 `json:"to,omitempty"`
+	FromSeq     uint64 `json:"from_seq,omitempty"`
+	ToSeq       uint64 `json:"to_seq,omitempty"`
+	StartSeq    uint64 `json:"start_seq,omitempty"`
+	EndSeq      uint64 `json:"end_seq,omitempty"`
+	Start       uint64 `json:"start,omitempty"`
+	End         uint64 `json:"end,omitempty"`
+	MarkFrom    string `json:"mark_from,omitempty"`
+	MarkTo      string `json:"mark_to,omitempty"`
+	FromMark    string `json:"from_mark,omitempty"`
+	ToMark      string `json:"to_mark,omitempty"`
+	PinID       string `json:"pin_id,omitempty"`
+	Label       string `json:"label,omitempty"`
+	PinLimit    int    `json:"pin_limit,omitempty"`
+	PinCapacity int    `json:"pin_capacity,omitempty"`
+	KeepLimit   int    `json:"keep_limit,omitempty"`
 }
 
 type Problem struct {
@@ -132,6 +150,14 @@ func problemFor(err error) *Problem {
 		p.Code = "shutting_down"
 	case errors.Is(err, observe.ErrTooManyReaders):
 		p.Code = "observer_capacity"
+	case errors.Is(err, capture.ErrPinCapacity):
+		p.Code = "pin_capacity"
+	case errors.Is(err, capture.ErrPinNotFound):
+		p.Code = "pin_not_found"
+	case errors.Is(err, capture.ErrPinRange):
+		p.Code = "invalid_pin_range"
+	case errors.Is(err, capture.ErrPinExists):
+		p.Code = "pin_exists"
 	}
 	return p
 }

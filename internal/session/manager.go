@@ -30,6 +30,7 @@ var (
 
 type Config struct {
 	Limit         int
+	PinLimit      int
 	MaxSessions   int
 	ObserverQueue int
 	ArchiveDir    string
@@ -40,6 +41,11 @@ type Config struct {
 func (c Config) Validate() error {
 	if err := capture.ValidateLimit(c.Limit); err != nil {
 		return err
+	}
+	if c.PinLimit != 0 {
+		if err := capture.ValidatePinLimit(c.PinLimit); err != nil {
+			return err
+		}
 	}
 	if c.MaxSessions <= 0 || c.MaxSessions > 256 {
 		return errors.New("maximum session count must be between 1 and 256")
@@ -66,14 +72,15 @@ type Manager struct {
 }
 
 type Start struct {
-	Profile string
-	Name    string
-	Argv    []string
-	Dir     string
-	Env     map[string]string
-	Size    capture.Size
-	Mode    pty.Mode
-	Limit   int
+	Profile  string
+	Name     string
+	Argv     []string
+	Dir      string
+	Env      map[string]string
+	Size     capture.Size
+	Mode     pty.Mode
+	Limit    int
+	PinLimit int
 }
 
 func NewManager(config Config) (*Manager, error) {
@@ -120,6 +127,17 @@ func (m *Manager) Start(request Start) (*Run, error) {
 	}
 	request, err := m.prepare(request)
 	if err != nil {
+		return nil, err
+	}
+	if request.PinLimit == 0 {
+		request.PinLimit = m.config.PinLimit
+	}
+	if request.PinLimit == 0 {
+		// The session retention budget is the capacity shared by retained
+		// marker ranges unless an explicit pin budget was configured.
+		request.PinLimit = request.Limit
+	}
+	if _, err := capture.NormalizePinLimit(request.PinLimit); err != nil {
 		return nil, err
 	}
 	history, err := capture.NewJournal(request.Limit)
@@ -213,6 +231,9 @@ func (m *Manager) Forget(key string) (Status, error) {
 type Recording struct {
 	Header capture.Header
 	View   *capture.View
+	// Reader is the pin-aware merged reader for a live session. It is nil for
+	// sealed archives, which contain only the exported contiguous snapshot.
+	Reader capture.Reader
 	Digest string
 }
 
@@ -222,7 +243,7 @@ func (m *Manager) Recording(key string, archived bool) (Recording, error) {
 		if err != nil {
 			return Recording{}, err
 		}
-		return run.Snapshot(), nil
+		return run.SnapshotRecording(), nil
 	}
 	archive, err := m.store.Load(key)
 	if errors.Is(err, os.ErrNotExist) {

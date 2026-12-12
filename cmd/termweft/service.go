@@ -47,6 +47,9 @@ func serve(ctx context.Context, args []string) error {
 			return err
 		}
 	}
+	if settings.PinLimit == 0 && settings.PinRetention != 0 {
+		settings.PinLimit = settings.PinRetention
+	}
 	flags.Visit(func(current *flag.Flag) {
 		if current.Name == "archives" {
 			settings.ArchiveDir = *archiveDir
@@ -59,7 +62,8 @@ func serve(ctx context.Context, args []string) error {
 		return errors.New("archive directory must be an absolute path")
 	}
 	manager, err := session.NewManager(session.Config{
-		Limit: settings.Retention, MaxSessions: settings.Sessions,
+		Limit: settings.Retention, PinLimit: settings.PinLimit,
+		MaxSessions:   settings.Sessions,
 		ObserverQueue: settings.ObserverQueue, ArchiveDir: settings.ArchiveDir,
 		WriteTimeout: time.Duration(settings.InputTimeout) * time.Millisecond,
 		Profiles:     settings.Profiles,
@@ -79,6 +83,8 @@ func serve(ctx context.Context, args []string) error {
 
 type settings struct {
 	Retention     int                        `json:"retention"`
+	PinLimit      int                        `json:"pin_limit"`
+	PinRetention  int                        `json:"pin_retention"`
 	Sessions      int                        `json:"sessions"`
 	ObserverQueue int                        `json:"observer_queue"`
 	InputTimeout  int                        `json:"input_timeout_ms"`

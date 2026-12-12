@@ -17,10 +17,17 @@ func (s *Server) dispatch(ctx context.Context, req Request) (any, error) {
 	case "ping":
 		return map[string]string{"protocol": Protocol, "transport": "unix", "terminal": "linux-pty"}, nil
 	case "start":
+		pinLimit := req.PinLimit
+		if pinLimit == 0 {
+			pinLimit = req.PinCapacity
+		}
+		if pinLimit == 0 {
+			pinLimit = req.KeepLimit
+		}
 		run, err := s.Manager.Start(session.Start{
 			Name: req.Name, Argv: req.Argv, Dir: req.Dir, Env: req.Env,
 			Size: capture.Size{Rows: req.Rows, Cols: req.Cols}, Mode: pty.Mode(req.Mode),
-			Limit: req.Retention, Profile: req.Profile,
+			Limit: req.Retention, PinLimit: pinLimit, Profile: req.Profile,
 		})
 		if err != nil {
 			return nil, err
@@ -46,7 +53,19 @@ func (s *Server) dispatch(ctx context.Context, req Request) (any, error) {
 		return ArchiveReceipt{Header: archive.Header, Digest: archive.Digest}, nil
 	case "events", "bytes", "search", "screen", "timeline", "seek", "archive-info", "compare", "account":
 		return s.replay(req)
-	case "status", "wait", "send", "resize", "mark", "signal", "term", "retain", "metrics":
+	case "status", "wait", "send", "resize", "mark", "signal", "term", "retain", "metrics",
+		"pin", "pin-range", "pin-range-add", "mark-range", "bookmark-range", "range-pin",
+		"keep", "keep-range", "clip-range", "bookmark",
+		"hold", "hold-range", "reserve", "reserve-range", "stash-range", "preserve-range", "anchor-range",
+		"retain-range", "retain-range-add",
+		"pins", "pin-list", "pin-ranges", "mark-ranges", "bookmark-ranges", "range-pins",
+		"keeps", "keep-list", "bookmarks",
+		"holds", "reserves", "stashes", "preserves", "anchors", "retain-ranges",
+		"pin-get", "pin-info", "keep-get", "mark-range-get", "hold-get", "reserve-get",
+		"retain-range-get", "bookmark-range-get",
+		"unpin", "pin-remove", "pin-delete", "pin-release", "release-pin", "drop-pin", "delete-pin",
+		"unkeep", "keep-remove", "hold-remove", "reserve-remove",
+		"retain-range-remove", "retain-range-delete":
 		run, err := s.Manager.Get(req.ID)
 		if err != nil {
 			return nil, err
@@ -86,6 +105,22 @@ func (s *Server) operateRun(ctx context.Context, req Request, run *session.Run) 
 		return run.Terminal()
 	case "retain":
 		return run.Limit(req.Retention)
+	case "pin", "pin-range", "pin-range-add", "mark-range", "bookmark-range", "range-pin",
+		"keep", "keep-range", "clip-range", "bookmark",
+		"hold", "hold-range", "reserve", "reserve-range", "stash-range", "preserve-range", "anchor-range",
+		"retain-range", "retain-range-add":
+		return handlePinCreate(run, req)
+	case "pins", "pin-list", "pin-ranges", "mark-ranges", "bookmark-ranges", "range-pins",
+		"keeps", "keep-list", "bookmarks",
+		"holds", "reserves", "stashes", "preserves", "anchors", "retain-ranges":
+		return handlePinList(run)
+	case "pin-get", "pin-info", "keep-get", "mark-range-get", "hold-get", "reserve-get",
+		"retain-range-get", "bookmark-range-get":
+		return handlePinGet(run, req)
+	case "unpin", "pin-remove", "pin-delete", "pin-release", "release-pin", "drop-pin", "delete-pin",
+		"unkeep", "keep-remove", "hold-remove", "reserve-remove",
+		"retain-range-remove", "retain-range-delete":
+		return handlePinRemove(run, req)
 	default:
 		return nil, errors.New("unknown session operation")
 	}
@@ -99,7 +134,10 @@ func (s *Server) replay(req Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	view := recording.View
+	view := recording.Reader
+	if view == nil {
+		view = recording.View
+	}
 	switch req.Op {
 	case "events":
 		return view.Page(req.From, defaultNumber(req.Limit, 128))
@@ -112,7 +150,11 @@ func (s *Server) replay(req Request) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return replay.Compare(recording.View, other.View, replay.CompareOptions{
+		otherView := other.Reader
+		if otherView == nil {
+			otherView = other.View
+		}
+		return replay.Compare(view, otherView, replay.CompareOptions{
 			Offset: req.Offset, Limit: req.Limit, LeftSize: recording.Header.Size,
 			RightSize: other.Header.Size, IncludeScreen: req.IncludeScreen,
 		})

@@ -25,7 +25,12 @@ func Bytes(view capture.Reader, offset uint64, limit int) (Clip, error) {
 	if limit <= 0 || limit > MaxBytes {
 		return clip, errors.New("byte request must be between 1 byte and 1 MiB")
 	}
-	if offset < bounds.ByteFloor {
+	sparse, isSparse := view.(capture.SparseReader)
+	floor := bounds.ByteFloor
+	if isSparse {
+		floor = sparse.AvailableByteFloor()
+	}
+	if offset < floor {
 		return clip, &capture.PositionError{Requested: offset, Bounds: bounds, Cause: capture.ErrBeforeFloor}
 	}
 	if offset > bounds.ByteNext {
@@ -33,6 +38,9 @@ func Bytes(view capture.Reader, offset uint64, limit int) (Clip, error) {
 	}
 	if offset == bounds.ByteNext {
 		return clip, nil
+	}
+	if isSparse {
+		return bytesSparse(sparse, clip, offset, limit)
 	}
 	start, err := locateByte(view, bounds, offset)
 	if err != nil {
@@ -52,6 +60,40 @@ func Bytes(view capture.Reader, offset uint64, limit int) (Clip, error) {
 		return len(clip.Data) < limit
 	})
 	return clip, err
+}
+
+// bytesSparse reconstructs a byte clip from a merged view that may contain
+// pinned islands separated by evicted gaps. Traversal stops at a coordinate
+// discontinuity instead of concatenating across missing bytes.
+func bytesSparse(view capture.SparseReader, clip Clip, offset uint64, limit int) (Clip, error) {
+	events := view.MergedEvents()
+	startSeq, err := view.LocateByte(offset)
+	if err != nil {
+		return clip, err
+	}
+	idx := sort.Search(len(events), func(i int) bool { return events[i].Seq >= startSeq })
+	for ; idx < len(events); idx++ {
+		e := events[idx]
+		if e.Kind != capture.Output {
+			continue
+		}
+		if e.Offset > clip.Next {
+			// The next retained output starts after an evicted gap; the
+			// contiguous interval requested so far is complete.
+			break
+		}
+		data := e.Data
+		if e.Offset < clip.Next {
+			data = data[clip.Next-e.Offset:]
+		}
+		take := min(limit-len(clip.Data), len(data))
+		clip.Data = append(clip.Data, data[:take]...)
+		clip.Next += uint64(take)
+		if len(clip.Data) >= limit {
+			break
+		}
+	}
+	return clip, nil
 }
 
 func locateByte(view capture.Reader, bounds capture.Bounds, offset uint64) (uint64, error) {
@@ -111,15 +153,28 @@ func Search(view capture.Reader, start uint64, needle []byte, limit int) (Matche
 	if len(needle) == 0 || len(needle) > 4096 || limit <= 0 || limit > 1000 {
 		return result, errors.New("search requires a pattern of 1..4096 bytes and a limit of 1..1000")
 	}
-	if start < bounds.ByteFloor {
+	floor := bounds.ByteFloor
+	if sparse, ok := view.(capture.SparseReader); ok {
+		floor = sparse.AvailableByteFloor()
+	}
+	if start < floor {
 		return result, &capture.PositionError{Requested: start, Bounds: bounds, Cause: capture.ErrBeforeFloor}
 	}
 	if start > bounds.ByteNext {
 		return result, &capture.PositionError{Requested: start, Bounds: bounds, Cause: capture.ErrAhead}
 	}
-	first, err := locateByte(view, bounds, start)
+	var first uint64
+	var err error
+	if sparse, ok := view.(capture.SparseReader); ok {
+		first, err = sparse.LocateByte(start)
+	} else {
+		first, err = locateByte(view, bounds, start)
+	}
 	if err != nil {
 		return result, err
+	}
+	if sparse, ok := view.(capture.SparseReader); ok {
+		return searchSparse(sparse, start, needle, limit, result)
 	}
 	prefix := failureTable(needle)
 	positions := make([]uint64, len(needle))
@@ -155,6 +210,57 @@ func Search(view capture.Reader, start uint64, needle []byte, limit int) (Matche
 		return true
 	})
 	return result, err
+}
+
+// searchSparse scans the merged event list directly so pinned islands are
+// searchable after eviction. A coordinate discontinuity ends the scan rather
+// than matching across a missing gap.
+func searchSparse(view capture.SparseReader, start uint64, needle []byte, limit int, result Matches) (Matches, error) {
+	events := view.MergedEvents()
+	firstSeq, err := view.LocateByte(start)
+	if err != nil {
+		return result, err
+	}
+	idx := sort.Search(len(events), func(i int) bool { return events[i].Seq >= firstSeq })
+	prefix := failureTable(needle)
+	positions := make([]uint64, len(needle))
+	matched := 0
+	cursor := start
+	for ; idx < len(events); idx++ {
+		e := events[idx]
+		if e.Kind != capture.Output {
+			continue
+		}
+		if e.Offset > cursor {
+			break
+		}
+		index := uint64(0)
+		if start > e.Offset {
+			index = start - e.Offset
+		}
+		for ; index < uint64(len(e.Data)); index++ {
+			from := e.Offset + index
+			positions[from%uint64(len(positions))] = e.Seq
+			for matched > 0 && e.Data[index] != needle[matched] {
+				matched = prefix[matched-1]
+			}
+			if e.Data[index] == needle[matched] {
+				matched++
+			}
+			if matched != len(needle) {
+				continue
+			}
+			begin := from + 1 - uint64(len(needle))
+			result.Matches = append(result.Matches, Match{From: begin, Next: from + 1,
+				StartSeq: positions[begin%uint64(len(positions))], EndSeq: e.Seq})
+			matched = prefix[matched-1]
+			if len(result.Matches) == limit {
+				return result, nil
+			}
+		}
+		cursor = e.NextOffset
+	}
+	return result, nil
 }
 
 func failureTable(needle []byte) []int {
