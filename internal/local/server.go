@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"termweft/internal/capture"
 	"termweft/internal/observe"
 	"termweft/internal/session"
 )
@@ -134,29 +135,67 @@ func (s *Server) watch(ctx context.Context, conn net.Conn, reader *bufio.Reader,
 		s.send(conn, Reply{Kind: "error", Error: problemFor(errors.New("watch accepts from or tail"))})
 		return
 	}
-	run, err := s.Manager.Get(req.ID)
+	entry, err := s.Manager.Lookup(req.ID)
 	if err != nil {
 		s.send(conn, Reply{Kind: "error", Error: problemFor(err)})
 		return
 	}
+	switch run := entry.(type) {
+	case *session.Run:
+		s.watchHot(ctx, conn, reader, req, run)
+	case *session.ColdRun:
+		s.watchCold(ctx, conn, reader, req, run)
+	}
+}
+
+// hotStream adapts a live observe subscription to the session.EventStream
+// surface. Close on the underlying subscription has no error return.
+type hotStream struct{ sub *observe.Subscription }
+
+func (h hotStream) Next(ctx context.Context) (capture.Event, error) { return h.sub.Next(ctx) }
+func (h hotStream) Cursor() uint64                                  { return h.sub.Cursor() }
+func (h hotStream) Bounds() capture.Bounds                          { return h.sub.Bounds() }
+func (h hotStream) Close() error                                    { h.sub.Close(); return nil }
+
+func (s *Server) watchHot(ctx context.Context, conn net.Conn, reader *bufio.Reader,
+	req Request, run *session.Run) {
 	sub, report, err := run.Attach(req.From, req.Tail)
 	if err != nil {
 		s.send(conn, Reply{Kind: "error", Error: problemFor(err)})
 		return
 	}
 	defer sub.Close()
+	s.streamFrames(ctx, conn, reader, run.Status().ID, report, hotStream{sub: sub},
+		func() capture.Bounds { return run.Status().Bounds })
+}
 
+func (s *Server) watchCold(ctx context.Context, conn net.Conn, reader *bufio.Reader,
+	req Request, run *session.ColdRun) {
+	sub, report, err := run.Attach(req.From, req.Tail)
+	if err != nil {
+		s.send(conn, Reply{Kind: "error", Error: problemFor(err)})
+		return
+	}
+	defer sub.Close()
+	s.streamFrames(ctx, conn, reader, run.ID(), report, &sub, sub.Bounds)
+}
+
+// streamFrames drives either a live or a cold stream through the same wire
+// sequence: attached, zero or more event frames, then a terminal end frame.
+func (s *Server) streamFrames(ctx context.Context, conn net.Conn, reader *bufio.Reader,
+	id string, report observe.Report, stream session.EventStream, liveBounds func() capture.Bounds) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
 		reader.ReadByte()
 		cancel()
 	}()
-	if err := s.send(conn, Reply{OK: true, Kind: "attached", Result: ObserverStart{ID: run.Status().ID, Report: report}}); err != nil {
+	if err := s.send(conn, Reply{OK: true, Kind: "attached",
+		Result: ObserverStart{ID: id, Report: report}}); err != nil {
 		return
 	}
 	for {
-		event, err := sub.Next(ctx)
+		event, err := stream.Next(ctx)
 		if errors.Is(err, context.Canceled) {
 			return
 		}
@@ -168,7 +207,7 @@ func (s *Server) watch(ctx context.Context, conn net.Conn, reader *bufio.Reader,
 				s.send(conn, Reply{Kind: "error", Error: problemFor(err)})
 				return
 			}
-			end := ObserverEnd{Reason: reason, Next: sub.Cursor(), Bounds: run.Status().Bounds}
+			end := ObserverEnd{Reason: reason, Next: stream.Cursor(), Bounds: liveBounds()}
 			s.send(conn, Reply{OK: true, Kind: "end", Result: end})
 			return
 		}

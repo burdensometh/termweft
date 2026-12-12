@@ -91,6 +91,14 @@ func (s *Store) path(id string) (string, error) {
 }
 
 func (s *Store) Save(id string, header Header, view *View) (*Archive, error) {
+	header.Sealed = time.Now().UTC()
+	return s.saveSealed(id, header, view)
+}
+
+// saveSealed writes the recording without touching the header's seal time, so
+// relocating an already-sealed file produces a byte-identical copy with the
+// same digest.
+func (s *Store) saveSealed(id string, header Header, view *View) (*Archive, error) {
 	path, err := s.path(id)
 	if err != nil {
 		return nil, err
@@ -98,7 +106,6 @@ func (s *Store) Save(id string, header Header, view *View) (*Archive, error) {
 	header.Version = archiveVersion
 	header.ID = id
 	header.Bounds = view.Bounds()
-	header.Sealed = time.Now().UTC()
 	if err := validateHeader(header); err != nil {
 		return nil, err
 	}

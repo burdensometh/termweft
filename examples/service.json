@@ -4,5 +4,7 @@
   "observer_queue": 64,
   "input_timeout_ms": 1500,
   "reply_timeout_ms": 4000,
-  "clients": 128
+  "clients": 128,
+  "cold_after_ms": 0,
+  "cold_sweep_ms": 1000
 }

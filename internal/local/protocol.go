@@ -128,6 +128,8 @@ func problemFor(err error) *Problem {
 		p.Code = "not_running"
 	case errors.Is(err, session.ErrStillRunning):
 		p.Code = "still_running"
+	case errors.Is(err, session.ErrCold):
+		p.Code = "in_cold_storage"
 	case errors.Is(err, session.ErrServiceClosing):
 		p.Code = "shutting_down"
 	case errors.Is(err, observe.ErrTooManyReaders):

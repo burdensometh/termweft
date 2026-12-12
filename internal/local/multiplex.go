@@ -33,7 +33,10 @@ type GroupFrame struct {
 type memberReader struct {
 	request WatchMember
 	run     *session.Run
-	sub     *observe.Subscription
+	cold    *session.ColdRun
+	id      string
+	stream  session.EventStream
+	bounds  func() capture.Bounds
 }
 
 func validMembers(members []WatchMember) error {
@@ -67,27 +70,47 @@ func (s *Server) watchMany(ctx context.Context, conn net.Conn, input *bufio.Read
 	readers := make([]memberReader, 0, len(req.Members))
 	defer func() {
 		for _, member := range readers {
-			member.sub.Close()
+			member.stream.Close()
 		}
 	}()
 	ack := make([]GroupFrame, 0, len(req.Members))
 	for _, member := range req.Members {
 		frame := GroupFrame{Member: member.ID}
-		run, err := s.Manager.Get(member.ID)
+		entry, err := s.Manager.Lookup(member.ID)
 		if err != nil {
 			frame.Error = problemFor(err)
 			ack = append(ack, frame)
 			continue
 		}
-		frame.ID = run.Status().ID
-		sub, report, err := run.Attach(member.From, member.Tail)
-		if err != nil {
-			frame.Error = problemFor(err)
-		} else {
+		frame.ID = entry.Status().ID
+		reader := memberReader{request: member, id: frame.ID}
+		switch target := entry.(type) {
+		case *session.Run:
+			sub, report, attachErr := target.Attach(member.From, member.Tail)
+			if attachErr != nil {
+				frame.Error = problemFor(attachErr)
+				ack = append(ack, frame)
+				continue
+			}
 			frame.Attached = &report
-			readers = append(readers, memberReader{request: member, run: run, sub: sub})
+			reader.run = target
+			reader.stream = hotStream{sub: sub}
+			reader.bounds = func() capture.Bounds { return target.Status().Bounds }
+		case *session.ColdRun:
+			sub, report, attachErr := target.Attach(member.From, member.Tail)
+			if attachErr != nil {
+				frame.Error = problemFor(attachErr)
+				ack = append(ack, frame)
+				continue
+			}
+			frame.Attached = &report
+			reader.cold = target
+			reader.stream = &sub
+			bounds := sub.Bounds()
+			reader.bounds = func() capture.Bounds { return bounds }
 		}
 		ack = append(ack, frame)
+		readers = append(readers, reader)
 	}
 	if err := s.send(conn, Reply{OK: true, Kind: "group-attached", Result: ack}); err != nil {
 		return
@@ -125,21 +148,21 @@ func group(ctx context.Context, readers []memberReader, deliver func(GroupFrame)
 }
 
 func streamMember(ctx context.Context, member memberReader, frames chan<- GroupFrame) {
-	id := member.run.Status().ID
+	id := member.id
 	for {
 		frame := GroupFrame{ID: id, Member: member.request.ID}
-		event, err := member.sub.Next(ctx)
+		event, err := member.stream.Next(ctx)
 		switch {
 		case err == nil:
 			frame.Event = &event
 		case errors.Is(err, context.Canceled):
 			return
 		case errors.Is(err, observe.ErrLagged):
-			frame.End = &ObserverEnd{Reason: "lagged", Next: member.sub.Cursor(),
-				Bounds: member.run.Status().Bounds}
+			frame.End = &ObserverEnd{Reason: "lagged", Next: member.stream.Cursor(),
+				Bounds: member.bounds()}
 		case errors.Is(err, observe.ErrEnded):
-			frame.End = &ObserverEnd{Reason: "finished", Next: member.sub.Cursor(),
-				Bounds: member.run.Status().Bounds}
+			frame.End = &ObserverEnd{Reason: "finished", Next: member.stream.Cursor(),
+				Bounds: member.bounds()}
 		default:
 			frame.Error = problemFor(err)
 		}

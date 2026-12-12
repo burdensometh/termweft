@@ -34,6 +34,10 @@ func (s *Server) dispatch(ctx context.Context, req Request) (any, error) {
 		return s.Manager.Profiles(), nil
 	case "forget":
 		return s.Manager.Forget(req.ID)
+	case "cold":
+		return s.Manager.MoveToCold(req.ID)
+	case "cold-audit":
+		return s.Manager.ColdAudit(ctx)
 	case "archives":
 		return s.Manager.Archives()
 	case "audit":
@@ -46,7 +50,13 @@ func (s *Server) dispatch(ctx context.Context, req Request) (any, error) {
 		return ArchiveReceipt{Header: archive.Header, Digest: archive.Digest}, nil
 	case "events", "bytes", "search", "screen", "timeline", "seek", "archive-info", "compare", "account":
 		return s.replay(req)
-	case "status", "wait", "send", "resize", "mark", "signal", "term", "retain", "metrics":
+	case "status":
+		entry, err := s.Manager.Lookup(req.ID)
+		if err != nil {
+			return nil, err
+		}
+		return entry.Status(), nil
+	case "wait", "send", "resize", "mark", "signal", "term", "retain", "metrics":
 		run, err := s.Manager.Get(req.ID)
 		if err != nil {
 			return nil, err

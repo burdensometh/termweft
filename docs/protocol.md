@@ -10,6 +10,8 @@ For one-shot replies, “ok” and “kind” describe the reply, “result” c
 | start | name, argv, dir, env, rows, cols, mode, retention | Live run metadata with its generated ID and process ID |
 | list | | Run metadata in label order |
 | status, forget, term | id | Metadata, removed finished metadata, or actual terminal attributes |
+| cold | id | Relocate a finished run into cold storage and return its metadata |
+| cold-audit | | Validate every cold recording independently |
 | send | id, data | Accepted byte count, recorded input event and any write error |
 | resize | id, rows, cols | Resize event published after ioctl succeeds |
 | mark | id, message | Operator annotation event |
@@ -43,3 +45,11 @@ A response reporting “history_gap” carries the current bounds. A response re
 For “watch-many”, up to 16 members are allowed. The initial reply contains either a resolved identity and starting position or an operation error for each member. Individual streams end independently. The “play” end cursor and output “byte_end” are exclusive. The output stream receipt verifies the concatenated decoded chunks. For “screen”, the optional limit requests that many lines of scrollback in addition to the visible screen.
 
 The current archive uses one header line, indicated event records, and a SHA-256 footer over the header and events. Disk publication creates a private staging file, synchronizes it, and publishes it under its final name without replacing an existing record. Archive reads validate the digest, identities, sequence and offset continuity, bounds and counts.
+
+## Cold storage
+
+A finished run can be released from the resident registry into a separate private cold directory with “cold”, or automatically once it has been idle past `cold_after_ms`. The cold file uses the same checksummed .twrec format as an archive, so “archive -dir COLD_DIR audit” and the “cold-audit” operation validate it independently. The hot journal is retained and fully readable until the cold file has been written, reopened and verified; if relocation fails, the resident run is untouched. After a successful move the run keeps the same ID and (when unique) the same name.
+
+Run metadata carries a “tier” of “hot” or “cold”. All read-only operations — events, bytes, search, screen, timeline, seek, account, compare, play, output and watch — work on either tier without an extra flag and keep the original absolute event sequences and byte offsets. A cold “watch” replays the sealed view in order and ends with reason “finished”. Mutating operations (send, resize, mark, signal, term, retain) return “in_cold_storage”. “forget” on a cold run also deletes its cold file.
+
+On start-up the service re-indexes every cold recording, so identifiers and old cursors still resolve after a restart; event payloads are loaded lazily on the first read rather than all held in memory. A label reused by a later run always resolves to the resident (hot) run; when two sealed cold runs share a label, that label is ambiguous and both remain addressable by their generated IDs.

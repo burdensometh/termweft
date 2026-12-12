@@ -86,7 +86,7 @@ func sendAndWrite(ctx context.Context, client local.Client, request local.Reques
 func parseOperation(op string, args []string) (local.Request, error) {
 	req := local.Request{Op: op}
 	switch op {
-	case "ping", "list", "archives", "audit", "overview", "profiles":
+	case "ping", "list", "archives", "audit", "cold-audit", "overview", "profiles":
 		if len(args) != 0 {
 			return req, fmt.Errorf("%s takes no positional arguments", op)
 		}
@@ -96,7 +96,7 @@ func parseOperation(op string, args []string) (local.Request, error) {
 		return parseRead(req, args)
 	case "watch-many":
 		return parseGroup(req, args)
-	case "status", "forget", "term", "archive-info", "metrics":
+	case "status", "forget", "term", "archive-info", "metrics", "cold":
 		if len(args) != 1 {
 			return req, fmt.Errorf("%s requires a session or recording identifier", op)
 		}

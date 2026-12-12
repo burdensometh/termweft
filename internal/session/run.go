@@ -31,6 +31,7 @@ type Status struct {
 	Program    string          `json:"program"`
 	PID        int             `json:"pid"`
 	Phase      Phase           `json:"phase"`
+	Tier       string          `json:"tier"`
 	Size       capture.Size    `json:"size"`
 	Opened     time.Time       `json:"opened"`
 	Finished   time.Time       `json:"finished,omitempty"`
@@ -83,8 +84,9 @@ func newRun(id string, request Start, p *pty.Process, j *capture.Journal, hub *o
 func (r *Run) statusLocked() Status {
 	status := Status{
 		ID: r.id, Name: r.name, Program: r.program, PID: r.process.PID(),
-		Phase: r.phase, Size: r.size, Opened: r.opened, Finished: r.finished, Mode: r.mode,
-		Bounds: r.history.Bounds(), Observers: r.hub.Count(), InputBytes: r.inputBytes, Fault: r.fault,
+		Phase: r.phase, Tier: "hot", Size: r.size, Opened: r.opened, Finished: r.finished,
+		Mode: r.mode, Bounds: r.history.Bounds(), Observers: r.hub.Count(),
+		InputBytes: r.inputBytes, Fault: r.fault,
 	}
 	if r.result != nil {
 		result := *r.result
@@ -276,6 +278,12 @@ func (r *Run) Snapshot() Recording {
 		View:   r.history.View(),
 	}
 }
+
+// Tier reports where the run's recording currently resides.
+func (r *Run) Tier() string { return "hot" }
+
+// ID returns the generated session identifier.
+func (r *Run) ID() string { return r.id }
 
 func (r *Run) Attach(start uint64, tail bool) (*observe.Subscription, observe.Report, error) {
 	r.mu.Lock()

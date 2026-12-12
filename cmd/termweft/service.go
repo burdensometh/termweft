@@ -33,6 +33,7 @@ func serve(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	socket := flags.String("socket", socketDefault(), "absolute socket path")
 	archiveDir := flags.String("archives", "", "private archive directory")
+	coldDir := flags.String("cold", "", "private cold storage directory")
 	configPath := flags.String("config", "", "service settings JSON")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -51,6 +52,9 @@ func serve(ctx context.Context, args []string) error {
 		if current.Name == "archives" {
 			settings.ArchiveDir = *archiveDir
 		}
+		if current.Name == "cold" {
+			settings.ColdDir = *coldDir
+		}
 	})
 	if settings.ArchiveDir == "" {
 		settings.ArchiveDir = filepath.Join(filepath.Dir(*socket), "archives")
@@ -58,9 +62,23 @@ func serve(ctx context.Context, args []string) error {
 	if !filepath.IsAbs(settings.ArchiveDir) {
 		return errors.New("archive directory must be an absolute path")
 	}
+	if settings.ColdDir == "" && settings.ColdAfterMS > 0 {
+		settings.ColdDir = filepath.Join(filepath.Dir(*socket), "cold")
+	}
+	if settings.ColdDir != "" {
+		if !filepath.IsAbs(settings.ColdDir) {
+			return errors.New("cold storage directory must be an absolute path")
+		}
+		if settings.ColdDir == settings.ArchiveDir {
+			return errors.New("cold storage directory must differ from the archive directory")
+		}
+	}
 	manager, err := session.NewManager(session.Config{
 		Limit: settings.Retention, MaxSessions: settings.Sessions,
 		ObserverQueue: settings.ObserverQueue, ArchiveDir: settings.ArchiveDir,
+		ColdDir:      settings.ColdDir,
+		ColdAfter:    time.Duration(settings.ColdAfterMS) * time.Millisecond,
+		ColdSweep:    time.Duration(settings.ColdSweepMS) * time.Millisecond,
 		WriteTimeout: time.Duration(settings.InputTimeout) * time.Millisecond,
 		Profiles:     settings.Profiles,
 	})
@@ -85,6 +103,9 @@ type settings struct {
 	ReplyTimeout  int                        `json:"reply_timeout_ms"`
 	Clients       int                        `json:"clients"`
 	ArchiveDir    string                     `json:"archive_dir"`
+	ColdDir       string                     `json:"cold_dir,omitempty"`
+	ColdAfterMS   int                        `json:"cold_after_ms,omitempty"`
+	ColdSweepMS   int                        `json:"cold_sweep_ms,omitempty"`
 	Profiles      map[string]session.Profile `json:"profiles"`
 }
 
@@ -92,5 +113,6 @@ func serviceDefaults() settings {
 	return settings{
 		Retention: capture.DefaultLimit, Sessions: 48, ObserverQueue: observe.DefaultQueue,
 		InputTimeout: 1500, ReplyTimeout: 4000, Clients: 128,
+		ColdSweepMS: 1000,
 	}
 }

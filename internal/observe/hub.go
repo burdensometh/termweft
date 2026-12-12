@@ -150,6 +150,9 @@ func (s *Subscription) Close() {
 
 func (s *Subscription) Cursor() uint64 { return s.reader.next.Load() }
 
+// Bounds reports the retained span captured when the subscription attached.
+func (s *Subscription) Bounds() capture.Bounds { return s.bounds }
+
 func (s *Subscription) Next(ctx context.Context) (capture.Event, error) {
 	next := s.Cursor()
 	if err := ctx.Err(); err != nil {
