@@ -92,7 +92,7 @@ func parseOperation(op string, args []string) (local.Request, error) {
 		}
 	case "start":
 		return parseStart(req, args)
-	case "bytes", "search", "events", "watch", "screen", "timeline", "seek", "play", "compare", "account", "output":
+	case "bytes", "search", "events", "watch", "screen", "timeline", "seek", "play", "compare", "account", "output", "generations":
 		return parseRead(req, args)
 	case "watch-many":
 		return parseGroup(req, args)
@@ -217,6 +217,8 @@ func parseModify(req local.Request, args []string) (local.Request, error) {
 	bytes := flags.Int("bytes", 0, "retention budget in bytes")
 	archive := flags.String("as", "", "archive label")
 	line := flags.Bool("line", false, "append a newline to input")
+	expectedGen := flags.Uint64("expect-generation", 0, "apply only if this window generation is still current")
+	requestID := flags.String("request-id", "", "idempotency key; a retry with the same key replays the first outcome")
 	if err := flags.Parse(args); err != nil {
 		return req, err
 	}
@@ -245,6 +247,7 @@ func parseModify(req local.Request, args []string) (local.Request, error) {
 			return req, errors.New("resize requires -rows and -cols")
 		}
 		req.Rows, req.Cols = uint16(*rows), uint16(*cols)
+		req.ExpectedGen, req.RequestID = *expectedGen, *requestID
 	case "signal":
 		if len(args) != 1 {
 			return req, errors.New("signal requires a signal name")

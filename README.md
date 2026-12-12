@@ -52,6 +52,22 @@ The included board reads a small line protocol over its real PTY. Start it in ra
 
 “fixture pulse” emits numbered output at a fixed interval, then exits. “fixture drain” starts a finite descendant that inherits the terminal, exits the leader with the given status after readiness, and lets the descendant write a delayed tail. “fixture storyboard” draws a sequence of screens over the PTY and exits. For example, “ctl start -name drain -- "$TW_BIN" fixture drain -delay 1400 -code 7” makes the wait and drain order observable.
 
+## Window generations
+
+A run opens at window generation 1. Each resize that changes the dimensions advances the generation by one inside the same lock used to record PTY output, so every recorded output event is stamped with the geometry in force when it was read and no event can straddle a resize boundary. Resize events record both `from_size` and the new size. Repeating the current dimensions succeeds without producing an event or a new generation.
+
+Resize calls support optimistic concurrency and idempotency:
+
+    "$TW_BIN" ctl resize -rows 22 -cols 72 -expect-generation 1 -request-id change-a bench
+    "$TW_BIN" ctl resize -rows 22 -cols 72 -expect-generation 1 -request-id change-a bench  # replayed
+
+`-expect-generation` applies the request only while that generation is still current. When two operators submit different sizes against the same old generation, one commits and the other receives `generation_conflict` carrying the winning generation and size; refreshing and retrying then succeeds. `-request-id` makes retries of one logical adjustment idempotent: the first verdict is returned with `replayed: true`, with no extra ioctl, event or generation. “status” reports the current generation alongside the size.
+
+“ctl generations ID” lists every retained generation with the absolute event sequence and byte offsets its output occupies, which keeps output written around a resize attributable during live inspection and after sealing:
+
+    "$TW_BIN" ctl generations bench
+    "$TW_BIN" ctl generations -archived bench-final
+
 ## Recording and replay
 
 Events receive absolute sequence numbers starting at 1. The first available sequence can advance when the per-run retention budget is full. Raw output bytes use a separate absolute offset, starting at 0, and only output events advance it. “events” returns the next event cursor. “bytes” returns a byte clip and the next offset. An older position returns “history_gap” with both retained floors. The first available event is the default when no sequence is supplied.

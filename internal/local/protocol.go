@@ -51,13 +51,25 @@ type Request struct {
 	IncludeScreen   bool              `json:"include_screen,omitempty"`
 	Profile         string            `json:"profile,omitempty"`
 	ByteEnd         *uint64           `json:"byte_end,omitempty"`
+	ExpectedGen     uint64            `json:"expected_generation,omitempty"`
+	RequestID       string            `json:"request_id,omitempty"`
 }
 
 type Problem struct {
-	Code      string          `json:"code"`
-	Message   string          `json:"message"`
-	Requested *uint64         `json:"requested,omitempty"`
-	Bounds    *capture.Bounds `json:"bounds,omitempty"`
+	Code      string           `json:"code"`
+	Message   string           `json:"message"`
+	Requested *uint64          `json:"requested,omitempty"`
+	Bounds    *capture.Bounds  `json:"bounds,omitempty"`
+	Current   *GenerationState `json:"current,omitempty"`
+}
+
+// GenerationState accompanies a generation_conflict so the losing operator
+// can retry against the state that actually won.
+type GenerationState struct {
+	Expected  uint64       `json:"expected_generation"`
+	Current   uint64       `json:"current_generation"`
+	Size      capture.Size `json:"size"`
+	RequestID string       `json:"request_id,omitempty"`
 }
 
 func (p *Problem) Error() string { return p.Code + ": " + p.Message }
@@ -108,6 +120,14 @@ func problemFor(err error) *Problem {
 	if errors.As(err, &position) {
 		p.Bounds = &position.Bounds
 		p.Requested = &position.Requested
+	}
+	var conflict *session.GenerationConflict
+	if errors.As(err, &conflict) {
+		p.Code = "generation_conflict"
+		p.Current = &GenerationState{
+			Expected: conflict.Expected, Current: conflict.Current,
+			Size: conflict.Size, RequestID: conflict.RequestID,
+		}
 	}
 	switch {
 	case errors.Is(err, contextDeadline):

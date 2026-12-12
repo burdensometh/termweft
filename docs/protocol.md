@@ -11,7 +11,8 @@ For one-shot replies, “ok” and “kind” describe the reply, “result” c
 | list | | Run metadata in label order |
 | status, forget, term | id | Metadata, removed finished metadata, or actual terminal attributes |
 | send | id, data | Accepted byte count, recorded input event and any write error |
-| resize | id, rows, cols | Resize event published after ioctl succeeds |
+| resize | id, rows, cols, expected_generation, request_id | Resize verdict with the window generation and the recorded resize event |
+| generations | id, archived | Window generations and the event/byte intervals attributed to each |
 | mark | id, message | Operator annotation event |
 | signal | id, signal, foreground | Signal event after delivery to the run group or foreground group |
 | retain | id, retention | Event describing the new per-run retention budget |
@@ -35,6 +36,18 @@ For one-shot replies, “ok” and “kind” describe the reply, “result” c
 | overview, profiles, audit | | Current run totals, launch profile descriptions or archive findings |
 
 Data fields are standard base64. For instance, “data” may be “c2F5IGhlbGxvCg==” to send “say hello” followed by a newline to the board. An input event discloses the accepted byte count and position, without recording the actual bytes independently of the terminal output. If the terminal itself echoes them, those bytes are part of the output.
+
+## Window generations
+
+Each run opens at window generation 1, reported by “start” and “status”. Every resize that actually changes the dimensions increments the generation under the same lock that records PTY output, so an output event can never straddle a resize boundary. Output, started and resize events carry their `generation`; a resize event also carries `from_size` and the new `size`. Repeating a resize with the dimensions already in force succeeds without an event or a new generation.
+
+“resize” accepts two optional concurrency keys:
+
+- `expected_generation`: apply the change only while this generation is still current. A stale value fails with `generation_conflict`; the error’s `current` object names the winning generation and size so the caller can refresh and retry. Two operators submitting different sizes against the same old generation therefore produce exactly one committed resize.
+- `request_id`: idempotency key using lowercase letters, digits, “-” and “_”, at most 64 bytes. A retry carrying the same key returns the first verdict (`replayed: true`) without another ioctl or journal event. A conflicting verdict recorded under that key is returned unchanged as well.
+
+“generations” returns one span per retained generation: its size, the absolute event interval `from_seq`/`before_seq`, the absolute output interval `from_byte`/`before_byte`, and the count of output events. Control events such as marks carry no generation and are attributed by their sequence position between two spans. Spans are expressed in absolute coordinates, so output captured next to a resize stays attributable after retention trims the prefix; `generation_floor` in the bounds names the oldest generation still represented.
+
 
 For a watcher the attached message contains the generated session ID and the event range that was current when it joined. Events arrive in increasing sequence order. The “end” reply includes a reason, an absolute continuation position and current retained bounds. A connection may close before an end reply if its socket stops accepting data. A new watcher can use the last event it consumed plus one, while that position is retained.
 

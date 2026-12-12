@@ -31,7 +31,9 @@ func NewJournal(limit int) (*Journal, error) {
 	if err := ValidateLimit(limit); err != nil {
 		return nil, err
 	}
-	return &Journal{bounds: Bounds{First: 1, Next: 1, Limit: limit}}, nil
+	return &Journal{bounds: Bounds{
+		First: 1, Next: 1, Limit: limit, Generation: 1, GenerationFloor: 1,
+	}}, nil
 }
 
 func (j *Journal) Append(e Event) (Event, error) {
@@ -46,6 +48,25 @@ func (j *Journal) Append(e Event) (Event, error) {
 	}
 	e.Offset = j.bounds.ByteNext
 	e.NextOffset = e.Offset + uint64(len(e.Data))
+	if e.Generation != 0 {
+		return Event{}, errors.New("event generation is assigned by the journal")
+	}
+	switch e.Kind {
+	case Started:
+		if j.bounds.Next != 1 {
+			return Event{}, errors.New("started event must open the recording")
+		}
+		e.Generation = 1
+	case Resize:
+		e.Generation = j.bounds.Generation + 1
+	case Output:
+		// Output belongs to the generation currently in effect; the journal
+		// stamps it under the same lock that publishes resize events, so the
+		// two can never interleave ambiguously.
+		e.Generation = j.bounds.Generation
+	default:
+		// Control events keep a zero generation and are attributed by sequence.
+	}
 	if err := e.Validate(); err != nil {
 		return Event{}, err
 	}
@@ -55,6 +76,9 @@ func (j *Journal) Append(e Event) (Event, error) {
 	e = cloneEvent(e)
 	j.events = append(j.events, e)
 	j.bounds.Next++
+	if e.Generation != 0 {
+		j.bounds.Generation = e.Generation
+	}
 	j.bounds.ByteNext = e.NextOffset
 	j.bounds.RetainedBytes += len(e.Data)
 	j.bounds.Used += eventCost(e)
@@ -71,6 +95,9 @@ func (j *Journal) trim() {
 		j.bounds.RetainedBytes -= len(e.Data)
 		j.bounds.First = e.Seq + 1
 		j.bounds.ByteFloor = e.NextOffset
+		if e.Generation != 0 {
+			j.bounds.GenerationFloor = e.Generation
+		}
 		j.bounds.Discarded++
 	}
 	if j.head >= 64 && j.head >= len(j.events)/2 {
@@ -154,8 +181,15 @@ func restoreView(bounds Bounds, events []Event) (*View, error) {
 	if bounds.First == 1 && bounds.ByteFloor != 0 {
 		return nil, errors.New("archive byte floor without discarded events")
 	}
+	if bounds.Generation == 0 || bounds.GenerationFloor == 0 || bounds.GenerationFloor > bounds.Generation {
+		return nil, errors.New("archive generation bounds are invalid")
+	}
+	if bounds.First == 1 && bounds.GenerationFloor != 1 {
+		return nil, errors.New("archive generation floor without discarded events")
+	}
 	offset := bounds.ByteFloor
 	used, retained := 0, 0
+	lastGeneration := bounds.GenerationFloor
 	for i, event := range events {
 		if err := event.Validate(); err != nil {
 			return nil, fmt.Errorf("event %d: %w", event.Seq, err)
@@ -163,12 +197,21 @@ func restoreView(bounds Bounds, events []Event) (*View, error) {
 		if event.Seq != bounds.First+uint64(i) || event.Offset != offset {
 			return nil, fmt.Errorf("discontinuous archive event at %d", event.Seq)
 		}
+		if event.Generation != 0 {
+			if event.Generation < lastGeneration || event.Generation > bounds.Generation {
+				return nil, fmt.Errorf("event %d breaks window generation order", event.Seq)
+			}
+			lastGeneration = event.Generation
+		}
 		offset = event.NextOffset
 		used += eventCost(event)
 		retained += len(event.Data)
 	}
 	if offset != bounds.ByteNext || used != bounds.Used || retained != bounds.RetainedBytes || used > bounds.Limit {
 		return nil, errors.New("archive totals do not match contents")
+	}
+	if lastGeneration != bounds.Generation {
+		return nil, errors.New("archive generation does not reach its current generation")
 	}
 	return &View{events: events, bounds: bounds}, nil
 }

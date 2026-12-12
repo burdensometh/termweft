@@ -44,7 +44,7 @@ func (s *Server) dispatch(ctx context.Context, req Request) (any, error) {
 			return nil, err
 		}
 		return ArchiveReceipt{Header: archive.Header, Digest: archive.Digest}, nil
-	case "events", "bytes", "search", "screen", "timeline", "seek", "archive-info", "compare", "account":
+	case "events", "bytes", "search", "screen", "timeline", "seek", "archive-info", "compare", "account", "generations":
 		return s.replay(req)
 	case "status", "wait", "send", "resize", "mark", "signal", "term", "retain", "metrics":
 		run, err := s.Manager.Get(req.ID)
@@ -77,7 +77,11 @@ func (s *Server) operateRun(ctx context.Context, req Request, run *session.Run) 
 	case "send":
 		return run.Send(req.Data)
 	case "resize":
-		return run.Resize(capture.Size{Rows: req.Rows, Cols: req.Cols})
+		return run.Resize(session.ResizeRequest{
+			Size:               capture.Size{Rows: req.Rows, Cols: req.Cols},
+			ExpectedGeneration: req.ExpectedGen,
+			RequestID:          req.RequestID,
+		})
 	case "mark":
 		return run.Mark(req.Message)
 	case "signal":
@@ -122,6 +126,8 @@ func (s *Server) replay(req Request) (any, error) {
 		return replay.Summarize(view, time.Duration(defaultNumber(req.Interval, 200))*time.Millisecond)
 	case "account":
 		return replay.Account(view)
+	case "generations":
+		return replay.Generations(view)
 	case "seek":
 		if req.At == nil {
 			return nil, errors.New("seek requires a timestamp")

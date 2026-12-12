@@ -53,9 +53,11 @@ type Event struct {
 	Kind       Kind      `json:"kind"`
 	Offset     uint64    `json:"offset"`
 	NextOffset uint64    `json:"next_offset"`
+	Generation uint64    `json:"generation,omitempty"`
 	Data       []byte    `json:"data,omitempty"`
 	Count      int       `json:"count,omitempty"`
 	Size       *Size     `json:"size,omitempty"`
+	FromSize   *Size     `json:"from_size,omitempty"`
 	Result     *Result   `json:"result,omitempty"`
 	Message    string    `json:"message,omitempty"`
 }
@@ -72,12 +74,34 @@ func (e Event) Validate() error {
 		if len(e.Data) == 0 || len(e.Data) > 65536 || e.NextOffset-e.Offset != uint64(len(e.Data)) {
 			return errors.New("output length disagrees with offsets")
 		}
+		if e.Generation == 0 {
+			return errors.New("output is missing its window generation")
+		}
+		if e.FromSize != nil {
+			return errors.New("output event carries a previous size")
+		}
 	case Started, Resize:
 		if e.Size == nil {
 			return errors.New("missing terminal size")
 		}
 		if err := e.Size.Validate(); err != nil {
 			return err
+		}
+		if e.Generation == 0 {
+			return errors.New("size event is missing its window generation")
+		}
+		if e.Kind == Resize {
+			if e.FromSize == nil {
+				return errors.New("resize event is missing its previous size")
+			}
+			if err := e.FromSize.Validate(); err != nil {
+				return err
+			}
+			if *e.FromSize == *e.Size {
+				return errors.New("resize event does not change dimensions")
+			}
+		} else if e.FromSize != nil {
+			return errors.New("started event carries a previous size")
 		}
 	case Exit:
 		if e.Result == nil || e.Result.CompletedAt.IsZero() || e.Result.Elapsed < 0 {
@@ -97,6 +121,12 @@ func (e Event) Validate() error {
 	if e.Kind != Started && e.Kind != Resize && e.Size != nil {
 		return errors.New("unexpected terminal size")
 	}
+	if e.Kind != Resize && e.FromSize != nil {
+		return errors.New("unexpected previous size")
+	}
+	if e.Kind != Output && e.Kind != Started && e.Kind != Resize && e.Generation != 0 {
+		return errors.New("generation belongs to output and size events")
+	}
 	if e.Kind != Exit && e.Result != nil {
 		return errors.New("unexpected process status")
 	}
@@ -115,6 +145,10 @@ func cloneEvent(e Event) Event {
 		s := *e.Size
 		e.Size = &s
 	}
+	if e.FromSize != nil {
+		s := *e.FromSize
+		e.FromSize = &s
+	}
 	if e.Result != nil {
 		r := *e.Result
 		e.Result = &r
@@ -123,15 +157,17 @@ func cloneEvent(e Event) Event {
 }
 
 type Bounds struct {
-	First         uint64 `json:"first"`
-	Next          uint64 `json:"next"`
-	ByteFloor     uint64 `json:"byte_floor"`
-	ByteNext      uint64 `json:"byte_next"`
-	RetainedBytes int    `json:"retained_bytes"`
-	Used          int    `json:"used"`
-	Limit         int    `json:"limit"`
-	Discarded     uint64 `json:"discarded"`
-	Closed        bool   `json:"closed"`
+	First           uint64 `json:"first"`
+	Next            uint64 `json:"next"`
+	ByteFloor       uint64 `json:"byte_floor"`
+	ByteNext        uint64 `json:"byte_next"`
+	Generation      uint64 `json:"generation"`
+	GenerationFloor uint64 `json:"generation_floor"`
+	RetainedBytes   int    `json:"retained_bytes"`
+	Used            int    `json:"used"`
+	Limit           int    `json:"limit"`
+	Discarded       uint64 `json:"discarded"`
+	Closed          bool   `json:"closed"`
 }
 
 type PositionError struct {
